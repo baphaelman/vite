@@ -56,6 +56,7 @@ import {
 } from '../pluginContainer'
 import { send } from '../send'
 import { getCodeWithSourcemap, injectSourcesContent } from '../sourcemap'
+import { injectPreviewReloadClient } from './previewReload'
 import { checkLoadingAccess, respondWithAccessDenied } from './static'
 
 interface AssetNode {
@@ -528,6 +529,12 @@ export function indexHtmlMiddleware(
           let html = await fsp.readFile(filePath, 'utf-8')
           if (isDev) {
             html = await server.transformIndexHtml(url, html, req.originalUrl)
+          } else if (server._reloader) {
+            html = injectPreviewReloadClient(
+              html,
+              server.config.base,
+              server._reloader.version,
+            )
           }
           return send(req, res, html, 'html', { headers })
         } catch (e) {

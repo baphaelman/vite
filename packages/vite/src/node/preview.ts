@@ -5,7 +5,9 @@ import { disableCache } from '@voidzero-dev/vite-task-client'
 import connect from 'connect'
 import corsMiddleware from 'cors'
 import sirv from 'sirv'
+import type { WatchOptions } from '#dep-types/chokidar'
 import type { Connect } from '#dep-types/connect'
+import { cleanUrl } from '../shared/utils'
 import { resolveConfig } from './config'
 import type { InlineConfig, ResolvedConfig } from './config'
 import { DEFAULT_PREVIEW_PORT } from './constants'
@@ -29,6 +31,8 @@ import { hostValidationMiddleware } from './server/middlewares/hostCheck'
 import { htmlFallbackMiddleware } from './server/middlewares/htmlFallback'
 import { indexHtmlMiddleware } from './server/middlewares/indexHtml'
 import { notFoundMiddleware } from './server/middlewares/notFound'
+import { createPreviewReloader } from './server/middlewares/previewReload'
+import type { PreviewReloader } from './server/middlewares/previewReload'
 import { proxyMiddleware } from './server/middlewares/proxy'
 import { openBrowser } from './server/openBrowser'
 import {
@@ -48,11 +52,20 @@ import {
   teardownSIGTERMListener,
 } from './utils'
 
-export interface PreviewOptions extends CommonServerOptions {}
+export interface PreviewOptions extends CommonServerOptions {
+  /**
+   * Watch the build output directory and reload the page when it changes.
+   * Pair it with `vite build --watch` to preview a build while working on it.
+   * Accepts chokidar options (https://github.com/paulmillr/chokidar/tree/3.6.0#api).
+   * Only takes effect when `appType` is `'spa'` or `'mpa'`.
+   * @default false
+   */
+  watch?: boolean | WatchOptions
+}
 
 export interface ResolvedPreviewOptions extends RequiredExceptFor<
   PreviewOptions,
-  'host' | 'https' | 'proxy'
+  'host' | 'https' | 'proxy' | 'watch'
 > {}
 
 export function resolvePreviewOptions(
@@ -72,6 +85,7 @@ export function resolvePreviewOptions(
     proxy: preview?.proxy ?? server.proxy,
     cors: preview?.cors ?? server.cors,
     headers: preview?.headers ?? server.headers,
+    watch: preview?.watch,
   }
 }
 
@@ -114,6 +128,10 @@ export interface PreviewServer {
    * @internal
    */
   _shortcutsState?: ShortcutsState<PreviewServer>
+  /**
+   * @internal
+   */
+  _reloader?: PreviewReloader
 }
 
 export type PreviewServerHook = (
@@ -147,6 +165,8 @@ export async function preview(
   const distDir = path.resolve(config.root, clientOutDir)
   if (
     !fs.existsSync(distDir) &&
+    // in watch mode, the directory can be created by a build that runs alongside
+    !config.preview.watch &&
     // error if no plugins implement `configurePreviewServer`
     config.plugins.every(
       (plugin) =>
@@ -177,7 +197,7 @@ export async function preview(
   const closeServer = async () => {
     teardownSIGTERMListener(closeServerAndExit)
 
-    await closeHttpServer()
+    await Promise.all([closeHttpServer(), server._reloader?.close()])
     server.resolvedUrls = null
 
     // Run `closePreviewServer` plugin hooks after the server has been torn down.
@@ -267,6 +287,18 @@ export async function preview(
     app.use(baseMiddleware(config.rawBase, false))
   }
 
+  // reload pages when the output changes
+  const { watch } = config.preview
+  const injectReloadClient =
+    !!watch && (config.appType === 'spa' || config.appType === 'mpa')
+  if (injectReloadClient) {
+    server._reloader = createPreviewReloader(
+      distDir,
+      typeof watch === 'object' ? watch : {},
+    )
+    app.use(server._reloader.middleware)
+  }
+
   // static assets
   const headers = config.preview.headers
   const viteAssetMiddleware = (...args: readonly [any, any?, any?]) =>
@@ -287,7 +319,15 @@ export async function preview(
       },
     })(...args)
 
-  app.use(viteAssetMiddleware)
+  if (injectReloadClient) {
+    // let indexHtmlMiddleware serve html files so that it can inject the reload client
+    app.use(function viteAssetSkipHtmlMiddleware(req, res, next) {
+      if (cleanUrl(req.url!).endsWith('.html')) return next()
+      viteAssetMiddleware(req, res, next)
+    })
+  } else {
+    app.use(viteAssetMiddleware)
+  }
 
   // html fallback
   if (config.appType === 'spa' || config.appType === 'mpa') {

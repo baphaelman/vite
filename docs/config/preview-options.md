@@ -96,3 +96,16 @@ See [`server.cors`](./server-options#server-cors) for more details.
 - **Type:** `OutgoingHttpHeaders`
 
 Specify server response headers.
+
+## preview.watch
+
+- **Type:** `boolean | WatchOptions`
+- **Default:** `false`
+
+Watch the build output directory and reload open pages when it changes. Pair it with [`vite build --watch`](/guide/cli#vite-build) to preview a build while you work on it:
+
+```bash
+vite build --watch & vite preview --watch
+```
+
+Pages wait for changes over a long-polling request, so no WebSocket connection is needed. Pass an object to configure the file system watcher with [chokidar options](https://github.com/paulmillr/chokidar/tree/3.6.0#api). The reload only applies when [`appType`](./shared-options#apptype) is `'spa'` or `'mpa'`.
